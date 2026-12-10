@@ -71,6 +71,13 @@ const motionChoice=document.querySelector('.motion-choice');
 const motionKey='koz-motion-v1';
 let motionMode=null;
 try{motionMode=localStorage.getItem(motionKey);}catch{}
+// The README offers an explicit animated launch. Apply it for this visit only.
+const launchUrl=new URL(location.href);
+if(glitchesEnabled && launchUrl.searchParams.get('motion')==='full'){
+  motionMode='full';
+  launchUrl.searchParams.delete('motion');
+  try{history.replaceState(history.state,'',launchUrl.href);}catch{}
+}
 function reduceMotion(){
   if(motionMode==='full')return false;
   if(motionMode==='reduced')return true;
