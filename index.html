@@ -140,40 +140,201 @@ function fitPlate(){
 function pulse(now,power){
   if(motionPreference.matches) return;
   burstStart=now;burstPower=power;burstSeed++;
-  glitchUntil=now+125+125*power;
+  glitchUntil=now+270+155*power+115*holdGain(now);
   burstHold=holdGain(now);
   const normalGap=1050+(1-power)*2600+Math.random()*950;
   const peakGap=790+Math.random()*200;
   nextGlitch=now+normalGap+(peakGap-normalGap)*burstHold;
   dirty=true;
 }
+const signal=document.createElement('canvas');
+const pigmentGhost=document.createElement('canvas');
+const atmosphereSample=document.createElement('canvas');
+let captured=-1;
+function captureSignal(){
+  const w=faults.width,h=faults.height;
+  const scale=Math.min(1,1600/w,1200/h);
+  const cw=Math.max(1,Math.round(w*scale)),ch=Math.max(1,Math.round(h*scale));
+  for(const layer of [signal,pigmentGhost,atmosphereSample]){
+    if(layer.width!==cw || layer.height!==ch){layer.width=cw;layer.height=ch;}
+  }
+  const sky=atmosphereSample.getContext('2d'),scene=signal.getContext('2d');
+  sky.setTransform(cw/w,0,0,ch/h,0,0);
+  sky.globalCompositeOperation='source-over';
+  sky.drawImage(plate,px-w*margin,py-h*margin,w*backgroundScale,h*backgroundScale);
+  sky.globalCompositeOperation='screen';
+  sky.drawImage(flecks,fleckX-w*margin,fleckY-h*margin,w*backgroundScale,h*backgroundScale);
+  sky.save();
+  const mobile=w<=600;
+  sky.translate(w*.5,h*.51);sky.scale(w*(mobile?.52:.48),h*(mobile?.15:.32));
+  const mask=sky.createRadialGradient(0,0,0,0,0,1);
+  mask.addColorStop(mobile?.4:.42,'transparent');mask.addColorStop(mobile?1:.98,'#000');
+  sky.globalCompositeOperation='destination-in';sky.fillStyle=mask;sky.fillRect(-5,-8,10,16);sky.restore();
+  const box=canvas.getBoundingClientRect(),stage=viewport.getBoundingClientRect();
+  scene.setTransform(cw/w,0,0,ch/h,0,0);
+  scene.globalCompositeOperation='source-over';scene.fillStyle='#010102';scene.fillRect(0,0,w,h);
+  scene.drawImage(canvas,box.left-stage.left,box.top-stage.top,box.width,box.height);
+  scene.globalCompositeOperation='screen';scene.drawImage(atmosphereSample,0,0,w,h);
+  const tint=pigmentGhost.getContext('2d');
+  tint.globalCompositeOperation='source-over';tint.drawImage(signal,0,0);
+  tint.globalCompositeOperation='multiply';tint.fillStyle='#ff3248';tint.fillRect(0,0,cw,ch);
+}
+function drawTrackingBreak(age,eyeH,kx,ky){
+  const w=faults.width,h=faults.height;
+  const force=smooth(.12,.91,burstPower)*(.53+.47*burstHold);
+  if(force<.02)return;
+  const grip=smooth(0,.055,age)*(1-smooth(.60,.99,age));
+  if(grip<.012)return;
+  const wEye=Math.min(w*.965,1180*sceneScale/(canvas.width/w));
+  const move=wEye*(.052+.135*force)*grip;
+  const direction=burstSeed%2?1:-1;
+  const push=1+.038*charge+.013*(lastPaint.accent||0);
+  const centerX=w*.5+(cx-836+globeRadius*Math.sin(gaze.x*.32))*sceneScale/(canvas.width/w)*push;
+  const centerY=h*.505+(cy+47-466+globeRadius*Math.sin(gaze.y*.124))*sceneScale/(canvas.width/w)*push;
+  const layout=burstSeed%3;
+  const seam=centerY+eyeH*(layout===0?-.07:layout===1?.03:.10);
+  const recoil=1-1.25*smooth(.42,.66,age);
+  // Three contiguous slices cut through the pupil. Keep the first displacement
+  // readable for several frames before the tape slips back into registration.
+  const bands=[
+    [-.35,-.18,-.42],
+    [-.18,.015,1],
+    [.015,.24,-.83],
+    [.24,.32,.38]
+  ];
+  const channelShift=move*(.18+.15*force);
+  faultCtx.save();
+  for(let i=0;i<bands.length;i++){
+    const [top,bottom,pull]=bands[i];
+    const y=Math.round(seam+top*eyeH),hh=Math.max(2,Math.round((bottom-top)*eyeH));
+    const offset=direction*pull*move*recoil;
+    const span=Math.min(w*.96,wEye*(.70+.17*force));
+    const left=clamp(centerX-span*.5,0,w-span);
+    // The inset at the torn edge is filled with a stretched sample from that
+    // scanline, so the eye becomes a streak of its own characters.
+    const edge=clamp(centerX+(pull>0?-.16:.16)*wEye+offset,left+2,left+span-2);
+    const stripes=layout===2 && i===2?6:1;
+    for(let j=0;j<stripes;j++){
+      const yy=y+Math.floor(hh*j/stripes),bh=Math.max(1,Math.floor(hh*(j+1)/stripes)-Math.floor(hh*j/stripes));
+      const drag=offset*(stripes===1?1:(1-.17*j));
+      const src=clamp(left-drag,0,w-span);
+      faultCtx.globalCompositeOperation='source-over';
+      faultCtx.globalAlpha=grip*.99;
+      faultCtx.drawImage(signal,src*kx,yy*ky,span*kx,bh*ky,left,yy,span,bh);
+      faultCtx.globalCompositeOperation='screen';
+      const red=clamp(src+direction*pull*channelShift,0,w-span);
+      faultCtx.globalAlpha=grip*.85;
+      faultCtx.drawImage(pigmentGhost,red*kx,yy*ky,span*kx,bh*ky,left,yy,span,bh);
+    }
+    const smear=Math.min(span*.28,Math.abs(offset)*.72);
+    if(smear>2){
+      const ribbonY=y+Math.floor(hh*.77),ribbonH=Math.max(2,Math.round(hh*.23));
+      const sampleX=clamp(edge-offset,0,w-4);
+      faultCtx.globalCompositeOperation='source-over';faultCtx.globalAlpha=.93*grip;
+      faultCtx.drawImage(signal,sampleX*kx,ribbonY*ky,3*kx,ribbonH*ky,
+        offset>0?edge-smear:edge,ribbonY,smear,ribbonH);
+    }
+  }
+  faultCtx.restore();
+}
+// Wrap the entire captured scanline, including the pixels that move past either edge.
+function rollScanline(image,y,height,shift){
+  const w=faults.width,h=faults.height,kx=image.width/w,ky=image.height/h;
+  const n=((Math.round(shift)%w)+w)%w;
+  faultCtx.drawImage(image,0,y*ky,(w-n)*kx,height*ky,n,y,w-n,height);
+  if(n)faultCtx.drawImage(image,(w-n)*kx,y*ky,n*kx,height*ky,0,y,n,height);
+}
+const dropout=document.createElement('canvas');
+dropout.width=384;dropout.height=64;
+function makeDropout(){
+  const ctx=dropout.getContext('2d');
+  ctx.clearRect(0,0,384,64);
+  for(let i=0;i<480;i++){
+    const n=hash(i,51,burstSeed),group=i>>4;
+    const x=(hash(group,52,burstSeed)*384+hash(i,53,burstSeed)*58)%384;
+    const y=(hash(group,54,burstSeed)*64+hash(i,55,burstSeed)*7)%64;
+    ctx.fillStyle=n>.95?'#eee1d9':n>.78?'#eb5968':n>.36?'#b62c44':'#5f1c30';
+    ctx.fillRect(Math.floor(x),Math.floor(y),1+Math.floor(n*n*12),1+(i%17===0));
+  }
+}
+function breakScreen(age){
+  const w=faults.width,h=faults.height;
+  const strength=.25+.49*burstPower+.26*burstHold;
+  const grip=smooth(0,.045,age)*(1-smooth(.55,.99,age));
+  if(grip<.01)return;
+  const recoil=1-1.46*smooth(.37,.70,age);
+  const bands=5+Math.round(strength*5);
+  faultCtx.save();
+  faultCtx.imageSmoothingEnabled=false;
+  for(let i=0;i<bands;i++){
+    const rand=k=>hash(i,k,burstSeed+118);
+    const height=Math.max(3,Math.round(h*(.009+.025*rand(1))*(.63+strength)));
+    const row=i===0?rand(9)*.057:i===bands-1?.936+rand(9)*.047:(i+.18+.62*rand(9))/bands;
+    const y=clamp(Math.round(row*h),0,h-height);
+    const shift=w*(.022+.096*rand(2))*strength*grip*recoil*(rand(3)<.5?-1:1);
+    faultCtx.globalCompositeOperation='source-over';faultCtx.globalAlpha=.96*grip;
+    rollScanline(signal,y,height,shift);
+    faultCtx.globalCompositeOperation='screen';faultCtx.globalAlpha=.86*strength*grip;
+    rollScanline(pigmentGhost,y,height,shift*1.48);
+    // Lost packets leave textured fragments even when the underlying image is almost black.
+    for(let lane=0;lane<3;lane++){
+      const span=w*(.10+.15*rand(12+lane));
+      const x=lane===0?-span*.12:lane===2?w-span*.88:w*(.32+.19*rand(15));
+      const sl=8+rand(6)*23;
+      faultCtx.globalAlpha=grip*(.42+.41*strength);
+      faultCtx.drawImage(dropout,rand(19+lane)*168,rand(22+lane)*(64-sl),180,sl,x,y,span,height);
+    }
+  }
+  faultCtx.restore();
+}
 function paintFaults(active){
   const w=faults.width,h=faults.height;
   faultCtx.clearRect(0,0,w,h);
   if(!active)return;
+  if(captured!==burstSeed){captureSignal();makeDropout();captured=burstSeed;}
   const age=clamp((lastFrame-burstStart)/(glitchUntil-burstStart),0,1);
-  const impulse=(1-smooth(.08,.52,age))+.48*smooth(.42,.53,age)*(1-smooth(.56,1,age));
-  const count=Math.round(14+burstPower*51),dpr=canvas.width/w;
-  const box=canvas.getBoundingClientRect(),k=canvas.width/box.width;
-  for(let i=0;i<count;i++){
+  const echo=age>.48;
+  const envelope=echo?.71*(1-smooth(.55,1,age)):(1-smooth(.15,.49,age));
+  const kx=signal.width/w,ky=signal.height/h;
+  const amp=burstPower;
+  const large=2+Math.round(amp*5+burstHold*5);
+  const small=30+Math.round(amp*70+burstHold*94);
+  const runs=Math.round(burstHold*9);
+  const chainLength=5;
+  const chainStart=large+small;
+  const eyeH=370*sceneScale/(canvas.width/w);
+  breakScreen(age);
+  drawTrackingBreak(age,eyeH,kx,ky);
+  if(envelope<.015)return;
+  for(let i=0;i<chainStart+runs*chainLength;i++){
+    const major=i<large;
+    const chained=i>=chainStart;
+    const run=Math.floor((i-chainStart)/chainLength);
+    const part=(i-chainStart)%chainLength;
     const rand=j=>hash(i,j,burstSeed);
-    const x=rand(5)*w,y=rand(6)*h;
-    const width=3+(4+rand(2)*31)*(1+burstPower),height=1+Math.floor(rand(3)*(1+burstPower*3));
-    const slip=(rand(4)-.5)*(9+burstPower*39)*impulse;
-    faultCtx.globalAlpha=.78*impulse;
-    faultCtx.drawImage(plate,x+w*margin-px,y+h*margin-py,width,height,x+slip,y,width,height);
-    faultCtx.globalCompositeOperation='screen';
-    faultCtx.drawImage(flecks,x+w*margin-fleckX,y+h*margin-fleckY,width,height,x+slip,y,width,height);
-    faultCtx.drawImage(canvas,(x-box.left)*k,(y-box.top)*k,width*k,height*k,x+slip,y,width,height);
+    const anchor=j=>hash(run,j,burstSeed+93);
+    const width=chained?w*(.025+.075*anchor(0))*(1-part*.125):Math.min(w*.50,major?w*(.14+.25*rand(1)):(4+rand(1)*w*.041)*(1+.32*amp));
+    const sh=chained?Math.max(1,eyeH*.014):major?Math.max(3,eyeH*(.015+.055*rand(2))*(.7+.55*amp)):1+rand(2)*(1.7+amp*3);
+    const x=chained?clamp(w*((run%3+anchor(1))/3)+part*(anchor(2)-.5)*17-width*.5,0,w-width):major?clamp(w*((i%3+rand(3))/3)-width*.5,0,w-width):rand(3)*(w-width);
+    const y=chained?clamp(h*((Math.floor(run/3)%3+.7*anchor(3))/3)+part*(sh+2),0,h-sh):major?(i+rand(4))*(h-sh)/large:rand(4)*(h-sh);
+    const sign=(rand(5)>.5?1:-1)*(echo?-1:1);
+    const shift=sign*envelope*(1+.42*burstHold)*(major?w*(.015+(.020+.048*rand(6))*amp):3+rand(6)*(12+amp*27));
+    const sx=clamp(x-shift,0,w-width);
+    faultCtx.globalAlpha=major?.84*envelope:.82*envelope;
     faultCtx.globalCompositeOperation='source-over';
-    faultCtx.globalAlpha=(.34+.32*rand(8))*impulse;
-    faultCtx.fillStyle=i%6===0?'#c5beb4':'#a32b3c';
-    faultCtx.fillRect(x+slip,y,Math.max(2,width*rand(7)*.48),1);
+    faultCtx.drawImage(signal,sx*kx,y*ky,width*kx,sh*ky,x,y,width,sh);
+    faultCtx.globalCompositeOperation='screen';
+    const ghostX=clamp(sx-shift*.45,0,w-width);
+    faultCtx.drawImage(pigmentGhost,ghostX*kx,y*ky,width*kx,sh*ky,x,y,width,sh);
+    faultCtx.globalCompositeOperation='source-over';
+    faultCtx.fillStyle=i%8===0?'#e7dfd7':'#da344e';
+    faultCtx.globalAlpha=envelope*(major?.60:.41+.31*rand(7));
+    faultCtx.fillRect(x+(shift>0?0:width*.67),y,Math.max(2,width*(major?.095:.33)),major?1.3:1);
   }
   faultCtx.globalAlpha=1;
 }
 function updateFocus(now){
-  const wasFocused=focused;
+  const wasFocused=focused,previousProximity=proximity;
   if(pointerPresent && phase==='eye'){
     const bounds=viewport.getBoundingClientRect();
     const {x:sx,y:sy}=sourcePoint({clientX:bounds.left+(1+pointer.x)*bounds.width/2,clientY:bounds.top+(1+pointer.y)*bounds.height/2});
@@ -183,6 +344,7 @@ function updateFocus(now){
     proximity=1-smooth(.16,1.85,distance);
     focused=distance<(wasFocused?.34:.27);
   }else{focused=false;proximity=0;}
+  if(previousProximity<.84 && proximity>=.84 && now-burstStart>720)pulse(now,.94);
   if(focused && !wasFocused)dwellAt=now+1750;
   if(focused && !wasFocused)focusSince=now;
   if(!focused){
