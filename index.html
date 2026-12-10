@@ -66,6 +66,7 @@ const assets = {"anatomy":"data:image/webp;base64,UklGRoxsAgBXRUJQVlA4IIBsAgAwuw
 const canvas=document.querySelector('#eye'), viewport=document.querySelector('#viewport');
 const point=document.querySelector('#point'), message=document.querySelector('#message');
 const fullscreenButton=document.querySelector('.fullscreen'), context=canvas.getContext('2d',{alpha:false});
+const glitchesEnabled=document.documentElement.dataset.glitches!=='off';
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
 // The ramp progresses from open punctuation to dense ink. The grid never moves.
 const glyphs=".,:;-+!*/oO#%@";
@@ -254,7 +255,7 @@ function fitPlate(){
   faults.width=w;faults.height=h;prepareAmbient(first,k,left,top);
 }
 function pulse(now,power){
-  if(motionPreference.matches) return;
+  if(!glitchesEnabled || motionPreference.matches) return;
   burstStart=now;burstPower=power;burstSeed++;
   glitchUntil=now+270+155*power+115*holdGain(now);
   burstHold=holdGain(now);
@@ -478,7 +479,7 @@ function updateFocus(now){
     dwellAt=Infinity;
     if(!motionPreference.matches){accentAt=now;pulse(now,1);dirty=true;}
   }
-  if(focused && proximity>.8) nextGlitch=Math.min(nextGlitch,now+1150-280*holdGain(now));
+  if(glitchesEnabled && focused && proximity>.8) nextGlitch=Math.min(nextGlitch,now+1150-280*holdGain(now));
 }
 function lidAt(x){
   const pts=assets.lids;
@@ -694,7 +695,7 @@ function drawScene(blink,glitch,sheen,accent,crest){
     updateTile(c,value,palette);
   }
   context.putImageData(patch,patchLeft,patchTop);
-  paintFaults(glitch);
+  if(glitchesEnabled) paintFaults(glitch);
 }
 function requestFrame(){
   clearTimeout(alarm);
@@ -769,7 +770,7 @@ function frame(now){
   const dilation=reduced?1:1-Math.exp(-dt/(desired>pupil?148:205));
   pupil+=(desired-pupil)*dilation;
   if(!reduced && now>=nextBlink){manualBlink=false;blinkAt=now;nextBlink=now+4300+Math.random()*3600;}
-  if(!reduced && now>=nextGlitch)pulse(now,.09+.88*proximity);
+  if(glitchesEnabled && !reduced && now>=nextGlitch)pulse(now,.09+.88*proximity);
   const age=now-blinkAt;
   const blink=reduced?(manualBlink&&age<135?1:0):
     age<closingTime?easeLid(age/closingTime):1-easeLid((age-closingTime-contactTime)/openingTime);
@@ -780,7 +781,7 @@ function frame(now){
   }
   if((!reduced && focused && held<7050) || Math.abs(tension-targetTension)>.00045 || Math.abs(charge-targetCharge)>.002 || (!reduced && accentAge<1150) || layersMoving || Math.abs(desired-pupil)>.0006 || (manualBlink && age<blinkDuration) || Math.abs(tx-gaze.x)+Math.abs(ty-gaze.y)>.0006 || (!reduced&&(age<blinkDuration+720 || Math.abs(lidPitch-gaze.y)>.001)) || glitch) requestFrame();
   else{
-    const deadline=Math.min(focused?Infinity:phase==='eye'?idleAt:phaseUntil,dwellAt,reduced?Infinity:nextBlink,reduced?Infinity:nextGlitch);
+    const deadline=Math.min(focused?Infinity:phase==='eye'?idleAt:phaseUntil,dwellAt,reduced?Infinity:nextBlink,glitchesEnabled && !reduced?nextGlitch:Infinity);
     if(Number.isFinite(deadline)) alarm=setTimeout(requestFrame,Math.max(1,deadline-now));
   }
 }
