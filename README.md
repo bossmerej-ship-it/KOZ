@@ -2,6 +2,8 @@
 
 [**Watch demo**](https://bossmerej-ship-it.github.io/KOZ/) · Интерактивная версия с гличами.
 
+[![Глаз следит за курсором, зрачок расширяется, по экрану проходят гличи](media/koz-preview.webp)](https://bossmerej-ship-it.github.io/KOZ/)
+
 Интерактивный ASCII-глаз, который следит за курсором и реагирует на касание.
 
 ## Две версии
