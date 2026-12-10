@@ -14,6 +14,17 @@ html,body,main{width:100%;height:100%;margin:0;overflow:hidden}
 main{position:relative;isolation:isolate;touch-action:none;user-select:none;background:var(--bg)}
 canvas{display:block;width:100%;height:100%;pointer-events:none}
 button{appearance:none;background:transparent;color:inherit;border:0;padding:0;cursor:pointer}
+.atmosphere,.atmosphere i{position:absolute;inset:0;pointer-events:none}
+.atmosphere{overflow:hidden;mix-blend-mode:screen;mask-image:radial-gradient(ellipse 52% 42% at 50% 51%,transparent 52%,#000 100%)}
+.atmosphere::before,.atmosphere::after{content:"";position:absolute;inset:-9%;pointer-events:none}
+.atmosphere::before{background:radial-gradient(ellipse 36% 18% at 27% 69%,#310e19a6,transparent 84%),radial-gradient(ellipse 28% 22% at 73% 34%,#5030305c,transparent 78%);animation:air 16s ease-in-out infinite alternate}
+.atmosphere::after{background:linear-gradient(178deg,transparent 42%,#733a401a 49%,transparent 55%);animation:scan 15s ease-in-out infinite}
+.atmosphere i{inset:auto;width:var(--size);height:var(--size);border-radius:50%;background:var(--ink);box-shadow:0 0 3px currentColor;animation:drift var(--period) ease-in-out infinite alternate;animation-delay:var(--delay)}
+@keyframes air{from{transform:translate(-2%,1%) scale(.96);opacity:.62}to{transform:translate(3%,-3%) scale(1.06);opacity:.96}}
+@keyframes scan{0%,18%{transform:translateY(-62%);opacity:0}32%{opacity:.52}63%{opacity:.42}80%,100%{transform:translateY(67%);opacity:0}}
+@keyframes drift{from{transform:translate(0,0);opacity:.09}to{transform:translate(var(--drift),-21px);opacity:.53}}
+.reading .atmosphere{visibility:hidden}
+@media(prefers-reduced-motion:reduce){.atmosphere::before{animation:none;opacity:.55}.atmosphere::after,.atmosphere i{display:none}}
 canvas:focus-visible{outline:1px dotted #726466;outline-offset:-5px}
 #eye{cursor:default;pointer-events:auto}
 .fullscreen{position:absolute;top:max(18px,env(safe-area-inset-top));right:max(20px,env(safe-area-inset-right));width:44px;height:44px;display:grid;place-items:center;color:#94918d}
@@ -34,6 +45,7 @@ button:focus-visible{outline:1px dotted #bc8f8f;outline-offset:3px}
 <body>
 <main id="viewport" aria-label="KÖZ — интерактивный ASCII-глаз">
 <canvas id="eye" role="button" tabindex="0" aria-label="Глаз KÖZ. Глаз следит за курсором и касанием. Нажмите, чтобы моргнуть."></canvas>
+<div class="atmosphere" aria-hidden="true"></div>
 <span class="brand">KÖZ</span>
 <button class="fullscreen" type="button" aria-label="Включить полноэкранный режим" title="На весь экран">
 <svg viewBox="0 0 18 18" aria-hidden="true"><path class="enter" d="M2 7V2h5m4 0h5v5m0 4v5h-5m-4 0H2v-5"/><path class="exit" d="M1 6h5V1m6 0v5h5m0 6h-5v5m-6 0v-5H1"/></svg>
@@ -65,27 +77,57 @@ let sceneScale=1,pupil=.475,targetPupil=.475;
 let manualBlink=false,responseAt=-Infinity;
 const levels=32, sourceWidth=1672, sourceHeight=941;
 const cx=850,cy=430,rx=260,ry=238,zoom=1.13;
-let skin,globe,atlas,backdrop,stepX,stepY,columns,rows;
-let cells=[],aperture=[],frameID=0,alarm,dirty=true;
+let skin,globe,skinImage,globeImage,atlas,backdrop,stepX,stepY,columns,rows;
+const globeRadius=675;
+const closingTime=147, contactTime=24, openingTime=300;
+const blinkDuration=closingTime+contactTime+openingTime;
+let patch,patchPixels,tilePixels,patchLeft,patchTop;
+let movingCells=[],frameID=0,alarm,dirty=true,lidPitch=0;
+const velocity={x:0,y:0};
 let lastPaint={x:NaN,y:NaN,blink:NaN,glitch:false};
 const pointer={x:0,y:0},gaze={x:0,y:0};
 let lastFrame=performance.now(), idleAt=lastFrame+6200, nextBlink=lastFrame+4000;
 let nextGlitch=lastFrame+9100, blinkAt=-Infinity,glitchUntil=0,glitchRow=0,glitchX=0;
 let phase='eye',phaseUntil=0,side=1,symbolY=-.26;
-async function texture(src){
+async function loadImage(src){
   const image=new Image();
   image.src=src;
   await image.decode();
-  const buffer=document.createElement('canvas');
-  buffer.width=image.width; buffer.height=image.height;
-  const ctx=buffer.getContext('2d',{willReadFrequently:true});
-  ctx.drawImage(image,0,0);
-  return {pixels:ctx.getImageData(0,0,image.width,image.height).data,w:image.width,h:image.height};
+  return image;
 }
-function texel(tex,x,y){
-  const ix=clamp(Math.round(x*(tex.w-1)/(sourceWidth-1)),0,tex.w-1);
-  const iy=clamp(Math.round(y*(tex.h-1)/(sourceHeight-1)),0,tex.h-1);
-  return (iy*tex.w+ix)*4;
+function texture(image,width){
+  const buffer=document.createElement('canvas');
+  buffer.width=Math.min(image.width,Math.max(64,Math.round(width)));
+  buffer.height=Math.round(image.height*buffer.width/image.width);
+  const ctx=buffer.getContext('2d',{willReadFrequently:true});
+  ctx.imageSmoothingQuality='high';
+  ctx.drawImage(image,0,0,buffer.width,buffer.height);
+  return {pixels:ctx.getImageData(0,0,buffer.width,buffer.height).data,w:buffer.width,h:buffer.height,
+    kx:(buffer.width-1)/(sourceWidth-1),ky:(buffer.height-1)/(sourceHeight-1)};
+}
+// Filter between texels while the globe rotates under the fixed character cells.
+function sample(tex,x,y,channel=0){
+  const u=clamp(x*tex.kx,0,tex.w-1.001),v=clamp(y*tex.ky,0,tex.h-1.001);
+  const a=Math.floor(u),b=Math.floor(v),fx=u-a,fy=v-b;
+  const index=(b*tex.w+a)*4+channel,stride=tex.w*4,d=tex.pixels;
+  const up=d[index]+(d[index+4]-d[index])*fx;
+  const down=d[index+stride]+(d[index+stride+4]-d[index+stride])*fx;
+  return (up+(down-up)*fy)/255;
+}
+function setupAir(){
+  const sky=document.querySelector('.atmosphere');
+  for(let i=0;i<28;i++){
+    const mote=document.createElement('i');
+    const x=hash(i,4,53),y=hash(i,1,17);
+    mote.style.left=(x*100)+'%';mote.style.top=(y*100)+'%';
+    mote.style.setProperty('--size',i%5===0?'1.6px':'1px');
+    mote.style.setProperty('--ink',i%3===0?'#d99283':'#897775');
+    mote.style.color=i%3===0?'#7e302e':'#574c4c';
+    mote.style.setProperty('--period',(7+7*x)+'s');
+    mote.style.setProperty('--delay',(-19*y)+'s');
+    mote.style.setProperty('--drift',(x*39-16)+'px');
+    sky.append(mote);
+  }
 }
 function lidAt(x){
   const pts=assets.lids;
@@ -103,6 +145,7 @@ function makeAtlas(){
   atlas.width=stepX*glyphs.length;
   atlas.height=stepY*levels*colors.length;
   const ctx=atlas.getContext('2d');
+  ctx.fillStyle='#010102';ctx.fillRect(0,0,atlas.width,atlas.height);
   ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.font='700 '+Math.min(stepY*1.18,stepX*1.91)+'px Consolas,"Courier New",monospace';
   colors.forEach((rgb,palette)=>{
@@ -113,18 +156,53 @@ function makeAtlas(){
     }
   });
 }
-function stamp(ctx,c,value,palette,offset=0){
+function tileIndex(c,value,palette){
   value=clamp(value*c.fade,0,1);
-  if(value<.045 || (value<.19 && c.threshold>(value-.045)/.145)) return;
-  // A fixed sub-step breaks up contour bands without changing the grid in time.
+  if(value<.045 || (value<.19 && c.threshold>(value-.045)/.145)) return -1;
   const density=value*1.025+(c.threshold-.5)*.063;
   const glyph=Math.floor(clamp(density,0,.999)*glyphs.length);
   const light=clamp(Math.round(Math.pow(value,.58)*levels)-1,0,levels-1);
-  ctx.drawImage(atlas,glyph*stepX,(palette*levels+light)*stepY,stepX,stepY,c.col*stepX+offset,c.row*stepY,stepX,stepY);
+  return (palette*levels+light)*glyphs.length+glyph;
+}
+function updateTile(c,value,palette){
+  const id=tileIndex(c,value,palette);
+  if(id===c.tile) return;
+  c.tile=id;
+  let source=(id+1)*stepX*stepY,dest=c.dest;
+  for(let j=0;j<stepY;j++,dest+=patch.width){
+    for(let i=0;i<stepX;i++) patchPixels[dest+i]=tilePixels[source++];
+  }
+}
+// Pack the atlas once. During motion only cells that actually change are rewritten.
+function preparePatch(){
+  const count=glyphs.length*levels*colors.length,size=stepX*stepY;
+  tilePixels=new Uint32Array((count+1)*size);
+  const sheet=atlas.getContext('2d').getImageData(0,0,atlas.width,atlas.height);
+  const pixels=new Uint32Array(sheet.data.buffer);
+  tilePixels.fill(0xff020101,0,size);
+  for(let id=0;id<count;id++){
+    const x=(id%glyphs.length)*stepX,y=Math.floor(id/glyphs.length)*stepY;
+    for(let row=0;row<stepY;row++){
+      const source=(y+row)*atlas.width+x;
+      tilePixels.set(pixels.subarray(source,source+stepX),(id+1)*size+row*stepX);
+    }
+  }
+  let minCol=columns,minRow=rows,maxCol=0,maxRow=0;
+  for(const c of movingCells){
+    minCol=Math.min(c.col,minCol);minRow=Math.min(c.row,minRow);
+    maxCol=Math.max(c.col,maxCol);maxRow=Math.max(c.row,maxRow);
+  }
+  patchLeft=minCol*stepX;patchTop=minRow*stepY;
+  patch=backdrop.getContext('2d').getImageData(patchLeft,patchTop,(maxCol-minCol+1)*stepX,(maxRow-minRow+1)*stepY);
+  patchPixels=new Uint32Array(patch.data.buffer);
+  for(const c of movingCells){c.dest=(c.row-minRow)*stepY*patch.width+(c.col-minCol)*stepX;c.tile=-2;}
+  context.drawImage(backdrop,0,0);
 }
 function paintSkin(ctx,c,y){
-  const value=skin.pixels[texel(skin,c.x,y)]/255;
-  stamp(ctx,c,Math.pow(value,.86),0);
+  const value=sample(skin,c.x,y);
+  const id=tileIndex(c,Math.pow(value,.86),0);
+  if(id<0) return;
+  ctx.drawImage(atlas,(id%glyphs.length)*stepX,Math.floor(id/glyphs.length)*stepY,stepX,stepY,c.col*stepX,c.row*stepY,stepX,stepY);
 }
 function resizeScene(){
   const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
@@ -135,6 +213,8 @@ function resizeScene(){
   stepY=Math.max(3,Math.round(cell*1.45*dpr));
   const scale=Math.min(rect.width*(rect.width<600?.93:.805)/1180,rect.height*.80/720)*dpr;
   sceneScale=scale;
+  const sampleWidth=sourceWidth*scale/stepX*1.9;
+  skin=texture(skinImage,sampleWidth);globe=texture(globeImage,sampleWidth);
   const bayer=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
   columns=Math.ceil(canvas.width/stepX);rows=Math.ceil(canvas.height/stepY);
   makeAtlas();
@@ -142,7 +222,7 @@ function resizeScene(){
   backdrop.width=canvas.width;backdrop.height=canvas.height;
   const ctx=backdrop.getContext('2d',{alpha:false});
   ctx.fillStyle='#010102';ctx.fillRect(0,0,canvas.width,canvas.height);
-  cells=[];aperture=[];
+  movingCells=[];
   for(let col=0;col<columns;col++){
     const x=((col+.5)*stepX-canvas.width/2)/scale+836;
     if(x<0||x>=sourceWidth) continue;
@@ -152,34 +232,61 @@ function resizeScene(){
       if(y<0||y>=sourceHeight) continue;
       const fade=(1-smooth(.78,1.01,Math.abs(x-836)/836))*(1-smooth(.70,.99,Math.abs(y-474)/474));
       const c={col,row,x,y,top,bottom,span,fade,threshold:(bayer[(row%4)*4+col%4]+.5)/16};
-      cells.push(c);
-      if(span>1 && y>top && y<bottom) aperture.push(c);
-      else paintSkin(ctx,c,y);
+      if(span>1 && y>=top-186 && y<=bottom+60){
+        c.u=(x-cx)/globeRadius;c.v=(y-cy-47)/globeRadius;
+        c.depth=Math.sqrt(Math.max(.001,1-c.u*c.u-c.v*c.v));
+        c.lidWeight=Math.min(1,span/275);
+        c.seam=.85+.038*(x-cx)/620;
+        movingCells.push(c);
+      }else paintSkin(ctx,c,y);
     }
   }
-  dirty=true;requestFrame();
+  preparePatch();dirty=true;requestFrame();
 }
-function drawScene(blink,glitch){
-  context.drawImage(backdrop,0,0);
-  const dx=gaze.x*185,dy=47+gaze.y*65;
-  const left=cx+dx-rx*zoom,right=cx+dx+rx*zoom;
-  const data=globe.pixels;
-  // Reuse the fixed lids between blinks. The moving globe is clipped per glyph.
-  if(blink>0){context.fillStyle='#010102';context.fillRect(0,0,canvas.width,canvas.height);}
-  for(const c of blink>0?cells:aperture){
+function drawScene(blink,glitch,sheen){
+  const yaw=gaze.x*.32,pitch=gaze.y*.124;
+  const cosY=Math.cos(yaw),sinY=Math.sin(yaw),cosP=Math.cos(pitch),sinP=Math.sin(pitch);
+  const glintX=cx-51+globeRadius*sinY*.48,glintY=cy+47-49+globeRadius*sinP*.45;
+  const feather=stepY/sceneScale*.75;
+  for(const c of movingCells){
     const {x,y,top,bottom,span}=c;
-    const topNow=top+blink*span*.89,bottomNow=bottom-blink*span*.11;
-    if(span<=1||y<=topNow||y>=bottomNow){
-      let sy=y;
-      if(span>0 && y<=topNow) sy-=blink*span*.89*clamp((y-top+180)/(topNow-top+134),0,1);
-      else if(span>0) sy+=blink*span*.11*(1-smooth(bottomNow,bottom+110,y));
-      paintSkin(context,c,sy);
-      continue;
+    const upper=top+lidPitch*15*c.lidWeight,lower=bottom+lidPitch*4*c.lidWeight;
+    const seam=top+span*c.seam;
+    const topNow=upper+(seam-upper)*blink,bottomNow=lower+(seam-lower)*blink;
+    const gap=Math.min(y-topNow,bottomNow-y);
+    let skinValue=0;
+    if(gap<feather){
+      const isUpper=y<(topNow+bottomNow)*.5;
+      const shift=isUpper?topNow-top:bottomNow-bottom;
+      // Keep the lash margin intact, unfold the skin between the margin and crease.
+      const influence=isUpper?clamp((y-top+184)/(topNow-top+139),0,1):1-smooth(bottomNow,bottom+58,y);
+      skinValue=Math.pow(sample(skin,x,y-shift*influence),.86);
+      if(isUpper && blink>.02 && y>top-110){
+        // As the fold opens, a softly lit convex lid rolls over the cornea.
+        // Retain the narrow lash band at its free edge instead of elongating it.
+        const above=topNow-y;
+        const envelope=smooth(5,42,above)*(1-smooth(105,240,above));
+        const across=Math.max(0,1-((x-cx+80)/660)**2);
+        const grain=sample(skin,x,top-46-above*.63);
+        const lidLight=(.095+.21*across+.24*grain)*(.78+.22*smooth(0,80,above));
+        const mix=envelope*smooth(.05,.95,blink)*.90;
+        skinValue+=(lidLight-skinValue)*mix;
+      }
+      if(!isUpper && sheen>0){
+        const distance=Math.abs(y-bottomNow-6);
+        const travel=Math.abs(x-cx-(1-sheen)*410+170);
+        skinValue+=sheen*.29*Math.exp(-distance/5.5-travel/210);
+      }
+      if(gap<=-feather||blink>=.9998){
+        updateTile(c,skinValue,0);continue;
+      }
     }
-    let sx=cx+(x-cx-dx)/zoom;
-    if(x<left) sx=245+(x-245)*(cx-rx-245)/(left-245);
-    if(x>right) sx=1425-(1425-x)*(1425-cx-rx)/(1425-right);
-    const sy=cy+(y-cy-dy)/zoom;
+    // Inverse orthographic projection onto a rotating sphere. Vessels, limbus
+    // and iris share a single surface and foreshorten together at oblique angles.
+    const uy=c.v*cosP-c.depth*sinP;
+    const uz=c.v*sinP+c.depth*cosP;
+    const ux=c.u*cosY-uz*sinY;
+    const sx=cx+globeRadius*ux/zoom,sy=cy+globeRadius*uy/zoom;
     const r=Math.hypot((sx-cx)/rx,(sy-cy)/ry);
     const shade=.42+.58*smooth(-3,70,y-topNow);
     let palette=0,value;
@@ -187,24 +294,32 @@ function drawScene(blink,glitch){
       // Remap the stroma between the moving pupil margin and the fixed limbus.
       const sampleRadius=.385+.615*clamp((r-pupil)/(1-pupil),0,1);
       const radial=sampleRadius/Math.max(r,.0001);
-      const pixel=texel(globe,cx+(sx-cx)*radial,cy+(sy-cy)*radial);
-      const intensity=data[pixel]/255, pigment=data[pixel+1]/255;
+      const ix=cx+(sx-cx)*radial,iy=cy+(sy-cy)*radial;
+      const intensity=sample(globe,ix,iy),pigment=sample(globe,ix,iy,1);
       if(pigment>.46) palette=1;
       else if(pigment>.25) palette=2;
       value=Math.pow(intensity,.67)*(.48+.57*shade);
       if(palette===1) value*=.90;
       if(r<pupil) value=0;
       // Catchlights stay on the corneal surface as the pupil changes size underneath.
-      const hx=sx-cx+46+gaze.x*22, hy=sy-cy+42+gaze.y*13;
-      const reflection=1-Math.hypot((hx+3)/10,(hy+2)/7.5);
+      const reflection=1-Math.hypot((x-glintX)/10.5,(y-glintY)/7.8);
       if(reflection>0){palette=0;value=Math.max(value,Math.min(1,.57+reflection));}
     }else{
-      const pixel=texel(globe,sx,sy),intensity=data[pixel]/255;
+      const intensity=sample(globe,sx,sy);
       value=Math.pow(intensity,.72)*(.35+.65*shade)*1.08;
-      if(data[pixel+1]>80) palette=3;
+      if(sample(globe,sx,sy,1)>.314) palette=3;
     }
-    const offset=glitch && c.row===glitchRow && c.col>glitchX && c.col<glitchX+columns*.22?stepX*2:0;
-    stamp(context,c,value,palette,offset);
+    if(gap<feather){
+      const coverage=smooth(-feather,feather,gap)*(1-smooth(.97,1,blink));
+      value=skinValue+(value-skinValue)*coverage;
+      if(coverage<.5) palette=0;
+    }
+    updateTile(c,value,palette);
+  }
+  context.putImageData(patch,patchLeft,patchTop);
+  if(glitch){
+    const x=glitchX*stepX,y=glitchRow*stepY,width=Math.floor(columns*.22)*stepX;
+    context.drawImage(canvas,x,y,width,stepY,x+stepX*2,y,width,stepY);
   }
 }
 function requestFrame(){
@@ -220,9 +335,21 @@ function restoreEye(now){
   phase='eye';point.hidden=true;message.hidden=true;message.textContent='';
   viewport.classList.remove('reading');idleAt=now+8700;side*=-1;dirty=true;
 }
+// Exact critically damped tracking keeps the velocity continuous on direction changes.
+function rotate(axis,target,dt,rate){
+  const error=gaze[axis]-target;
+  const slope=velocity[axis]+rate*error,decay=Math.exp(-rate*dt);
+  gaze[axis]=target+(error+slope*dt)*decay;
+  velocity[axis]=(velocity[axis]-rate*slope*dt)*decay;
+}
+function easeLid(value){
+  const t=clamp(value,0,1);
+  return t*t*t*(t*(t*6-15)+10);
+}
 function frame(now){
   frameID=0;
-  const dt=clamp(now-lastFrame,1,80);lastFrame=now;
+  const elapsed=now-lastFrame;
+  const dt=elapsed>85?16.7:clamp(elapsed,1,64);lastFrame=now;
   const reduced=motionPreference.matches;
   if(phase==='eye' && now>=idleAt) showSymbol(now);
   if(phase!=='eye' && now>=phaseUntil){
@@ -233,8 +360,13 @@ function frame(now){
     alarm=setTimeout(requestFrame,Math.max(1,phaseUntil-now));return;
   }
   const tx=phase==='symbol'?side:pointer.x,ty=phase==='symbol'?symbolY:pointer.y;
-  const follow=reduced?1:1-Math.exp(-dt/(phase==='symbol'?42:108));
-  gaze.x+=(tx-gaze.x)*follow;gaze.y+=(ty-gaze.y)*follow;
+  if(reduced){
+    gaze.x=tx;gaze.y=ty;velocity.x=0;velocity.y=0;lidPitch=ty;
+  }else{
+    const rate=phase==='symbol'?.041:.029;
+    rotate('x',tx,dt,rate);rotate('y',ty,dt,rate*.91);
+    lidPitch+=(gaze.y-lidPitch)*(1-Math.exp(-dt/83));
+  }
   const desired=phase==='symbol'?.46:targetPupil;
   const dilation=reduced?1:1-Math.exp(-dt/(desired>pupil?148:205));
   pupil+=(desired-pupil)*dilation;
@@ -245,12 +377,14 @@ function frame(now){
     glitchX=Math.floor(columns*(.32+Math.random()*.24));nextGlitch=now+9400+Math.random()*4800;
   }
   const age=now-blinkAt;
-  const blink=reduced?(manualBlink&&age<135?1:0):age<104?smooth(0,104,age):1-smooth(151,380,age);
+  const blink=reduced?(manualBlink&&age<135?1:0):
+    age<closingTime?easeLid(age/closingTime):1-easeLid((age-closingTime-contactTime)/openingTime);
+  const sheen=reduced?0:smooth(closingTime+contactTime+50,blinkDuration,age)*(1-smooth(0,720,age-blinkDuration));
   const glitch=!reduced && now<glitchUntil;
-  if(dirty||Math.abs(pupil-lastPaint.pupil)>.00055||Math.abs(gaze.x-lastPaint.x)+Math.abs(gaze.y-lastPaint.y)>.00065||lastPaint.blink!==blink||lastPaint.glitch!==glitch){
-    drawScene(blink,glitch);lastPaint={x:gaze.x,y:gaze.y,pupil,blink,glitch};dirty=false;
+  if(dirty||Math.abs(lidPitch-lastPaint.lidPitch)>.002||Math.abs(sheen-lastPaint.sheen)>.012||Math.abs(pupil-lastPaint.pupil)>.00055||Math.abs(gaze.x-lastPaint.x)+Math.abs(gaze.y-lastPaint.y)>.00065||lastPaint.blink!==blink||lastPaint.glitch!==glitch){
+    drawScene(blink,glitch,sheen);lastPaint={x:gaze.x,y:gaze.y,lidPitch,pupil,blink,glitch,sheen};dirty=false;
   }
-  if(Math.abs(desired-pupil)>.0006 || (manualBlink && age<380) || Math.abs(tx-gaze.x)+Math.abs(ty-gaze.y)>.0006 || (!reduced&&age<381) || glitch) requestFrame();
+  if(Math.abs(desired-pupil)>.0006 || (manualBlink && age<blinkDuration) || Math.abs(tx-gaze.x)+Math.abs(ty-gaze.y)>.0006 || (!reduced&&(age<blinkDuration+720 || Math.abs(lidPitch-gaze.y)>.001)) || glitch) requestFrame();
   else{
     const deadline=Math.min(phase==='eye'?idleAt:phaseUntil,reduced?Infinity:nextBlink,reduced?Infinity:nextGlitch);
     alarm=setTimeout(requestFrame,Math.max(1,deadline-now));
@@ -274,7 +408,7 @@ function sourcePoint(event){
 function blinkOnDemand(){
   if(phase==='message') return;
   const now=performance.now();
-  if(now-responseAt<340) return;
+  if(now-responseAt<blinkDuration || now-blinkAt<blinkDuration) return;
   manualBlink=true;responseAt=now;blinkAt=now;
   nextBlink=now+4600+Math.random()*2400;
   dirty=true;requestFrame();
@@ -312,8 +446,8 @@ document.addEventListener('visibilitychange',()=>{
   else{restoreEye(performance.now());nextBlink=performance.now()+4100;requestFrame();}
 });
 motionPreference.addEventListener('change',()=>{dirty=true;requestFrame();});
-Promise.all([texture(assets.anatomy),texture(assets.globe)]).then(([a,g])=>{
-  skin=a;globe=g;idleAt=performance.now()+6200;nextBlink=performance.now()+4000;
+Promise.all([loadImage(assets.anatomy),loadImage(assets.globe)]).then(([a,g])=>{
+  setupAir();skinImage=a;globeImage=g;idleAt=performance.now()+6200;nextBlink=performance.now()+4000;
   new ResizeObserver(resizeScene).observe(canvas);resizeScene();
 });
 </script>
