@@ -22,7 +22,7 @@ button{appearance:none;background:transparent;color:inherit;border:0;padding:0;c
 .reading .atmosphere{visibility:hidden}
 @media(max-width:600px){.atmosphere{mask-image:radial-gradient(ellipse 52% 15% at 50% 51%,transparent 40%,#000 100%)}}
 canvas:focus-visible{outline:1px dotted #726466;outline-offset:-5px}
-#eye{cursor:default;pointer-events:auto}
+#eye{cursor:default;pointer-events:auto;transform-origin:50% 50.5%;will-change:transform}
 .fullscreen{position:absolute;top:max(18px,env(safe-area-inset-top));right:max(20px,env(safe-area-inset-right));width:44px;height:44px;display:grid;place-items:center;color:#94918d}
 .fullscreen:hover,.fullscreen:focus-visible{color:#f1ebe0}
 .fullscreen svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.3}
@@ -124,6 +124,7 @@ let focusSince=Infinity,burstHold=0;
 function holdGain(now){
   return focused && !motionPreference.matches?smooth(1450,6200,now-focusSince):0;
 }
+let burstStart=-Infinity;
 let pointerPresent=false,focused=false,px=0,py=0,burstSeed=1,burstPower=0;
 function fitPlate(){
   const w=viewport.clientWidth,h=viewport.clientHeight;
@@ -138,8 +139,8 @@ function fitPlate(){
 }
 function pulse(now,power){
   if(motionPreference.matches) return;
-  burstPower=power;burstSeed++;
-  glitchUntil=now+85+55*power;
+  burstStart=now;burstPower=power;burstSeed++;
+  glitchUntil=now+125+125*power;
   burstHold=holdGain(now);
   const normalGap=1050+(1-power)*2600+Math.random()*950;
   const peakGap=790+Math.random()*200;
@@ -150,19 +151,22 @@ function paintFaults(active){
   const w=faults.width,h=faults.height;
   faultCtx.clearRect(0,0,w,h);
   if(!active)return;
-  const count=Math.round(15+burstPower*58),dpr=canvas.width/w;
+  const age=clamp((lastFrame-burstStart)/(glitchUntil-burstStart),0,1);
+  const impulse=(1-smooth(.08,.52,age))+.48*smooth(.42,.53,age)*(1-smooth(.56,1,age));
+  const count=Math.round(14+burstPower*51),dpr=canvas.width/w;
+  const box=canvas.getBoundingClientRect(),k=canvas.width/box.width;
   for(let i=0;i<count;i++){
     const rand=j=>hash(i,j,burstSeed);
     const x=rand(5)*w,y=rand(6)*h;
     const width=3+(4+rand(2)*31)*(1+burstPower),height=1+Math.floor(rand(3)*(1+burstPower*3));
-    const slip=(rand(4)-.5)*(9+burstPower*43);
-    faultCtx.globalAlpha=.70;
+    const slip=(rand(4)-.5)*(9+burstPower*39)*impulse;
+    faultCtx.globalAlpha=.78*impulse;
     faultCtx.drawImage(plate,x+w*margin-px,y+h*margin-py,width,height,x+slip,y,width,height);
     faultCtx.globalCompositeOperation='screen';
     faultCtx.drawImage(flecks,x+w*margin-fleckX,y+h*margin-fleckY,width,height,x+slip,y,width,height);
-    faultCtx.drawImage(canvas,x*dpr,y*dpr,width*dpr,height*dpr,x+slip,y,width,height);
+    faultCtx.drawImage(canvas,(x-box.left)*k,(y-box.top)*k,width*k,height*k,x+slip,y,width,height);
     faultCtx.globalCompositeOperation='source-over';
-    faultCtx.globalAlpha=.32+.31*rand(8);
+    faultCtx.globalAlpha=(.34+.32*rand(8))*impulse;
     faultCtx.fillStyle=i%6===0?'#c5beb4':'#a32b3c';
     faultCtx.fillRect(x+slip,y,Math.max(2,width*rand(7)*.48),1);
   }
@@ -171,8 +175,9 @@ function paintFaults(active){
 function updateFocus(now){
   const wasFocused=focused;
   if(pointerPresent && phase==='eye'){
-    const sx=836+pointer.x*canvas.width/(2*sceneScale);
-    const sy=466+(pointer.y*.5-.005)*canvas.height/sceneScale;
+    const bounds=viewport.getBoundingClientRect();
+    const {x:sx,y:sy}=sourcePoint({clientX:bounds.left+(1+pointer.x)*bounds.width/2,clientY:bounds.top+(1+pointer.y)*bounds.height/2});
+
     const ex=cx+globeRadius*Math.sin(gaze.x*.32),ey=cy+47+globeRadius*Math.sin(gaze.y*.124);
     const distance=Math.hypot((sx-ex)/(rx*zoom),(sy-ey)/(ry*zoom));
     proximity=1-smooth(.16,1.85,distance);
@@ -270,7 +275,7 @@ function paintSkin(ctx,c,y){
   ctx.drawImage(atlas,(id%glyphs.length)*stepX,Math.floor(id/glyphs.length)*stepY,stepX,stepY,c.col*stepX,c.row*stepY,stepX,stepY);
 }
 function resizeScene(){
-  const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+  const rect=viewport.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
   canvas.width=Math.max(1,Math.round(rect.width*dpr));
   canvas.height=Math.max(1,Math.round(rect.height*dpr));
   const cell=rect.width<600?Math.max(2.0,rect.width/185):clamp(rect.width/330,3.15,6.3);
@@ -436,7 +441,7 @@ function frame(now){
   if(reduced){
     gaze.x=tx;gaze.y=ty;velocity.x=0;velocity.y=0;lidPitch=ty;
   }else{
-    const rate=phase==='symbol'?.041:.029;
+    const rate=phase==='symbol'?.041:.027+.008*clamp(Math.hypot(tx-gaze.x,ty-gaze.y),0,1);
     rotate('x',tx,dt,rate);rotate('y',ty,dt,rate*.91);
     lidPitch+=(gaze.y-lidPitch)*(1-Math.exp(-dt/83));
   }
@@ -446,6 +451,8 @@ function frame(now){
   const accentAge=now-accentAt;
   const accent=reduced?0:smooth(0,105,accentAge)*(1-smooth(205,1150,accentAge));
   const crest=clamp(accentAge/980,0,1);
+  const push=reduced?1:1+.038*charge+.013*accent;
+  canvas.style.transform='scale('+push.toFixed(5)+')';
   const targetX=reduced?0:gaze.x*Math.min(86,viewport.clientWidth*.070);
   const targetY=reduced?0:gaze.y*Math.min(59,viewport.clientHeight*.066);
   const nearX=targetX*1.64,nearY=targetY*1.63;
@@ -466,7 +473,7 @@ function frame(now){
     age<closingTime?easeLid(age/closingTime):1-easeLid((age-closingTime-contactTime)/openingTime);
   const sheen=reduced?0:smooth(closingTime+contactTime+50,blinkDuration,age)*(1-smooth(0,720,age-blinkDuration));
   const glitch=!reduced && now<glitchUntil;
-  if(dirty||Math.abs(charge-lastPaint.charge)>.003||accent!==lastPaint.accent||Math.abs(lidPitch-lastPaint.lidPitch)>.002||Math.abs(sheen-lastPaint.sheen)>.012||Math.abs(pupil-lastPaint.pupil)>.00055||Math.abs(gaze.x-lastPaint.x)+Math.abs(gaze.y-lastPaint.y)>.00065||lastPaint.blink!==blink||lastPaint.glitch!==glitch){
+  if(dirty||glitch||Math.abs(charge-lastPaint.charge)>.003||accent!==lastPaint.accent||Math.abs(lidPitch-lastPaint.lidPitch)>.002||Math.abs(sheen-lastPaint.sheen)>.012||Math.abs(pupil-lastPaint.pupil)>.00055||Math.abs(gaze.x-lastPaint.x)+Math.abs(gaze.y-lastPaint.y)>.00065||lastPaint.blink!==blink||lastPaint.glitch!==glitch){
     drawScene(blink,glitch,sheen,accent,crest);lastPaint={x:gaze.x,y:gaze.y,charge,accent,lidPitch,pupil,blink,glitch,sheen};dirty=false;
   }
   if(Math.abs(charge-targetCharge)>.002 || (!reduced && accentAge<1150) || layersMoving || Math.abs(desired-pupil)>.0006 || (manualBlink && age<blinkDuration) || Math.abs(tx-gaze.x)+Math.abs(ty-gaze.y)>.0006 || (!reduced&&(age<blinkDuration+720 || Math.abs(lidPitch-gaze.y)>.001)) || glitch) requestFrame();
@@ -497,6 +504,7 @@ function blinkOnDemand(){
   if(now-responseAt<blinkDuration || now-blinkAt<blinkDuration) return;
   manualBlink=true;responseAt=now;blinkAt=now;
   nextBlink=now+4600+Math.random()*2400;
+  if(!motionPreference.matches){accentAt=now+closingTime+contactTime;pulse(now,.63);}
   dirty=true;requestFrame();
 }
 canvas.addEventListener('click',event=>{
